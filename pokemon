@@ -33,16 +33,22 @@ COMPLETION_CACHE_TTL = 60
 
 
 ###########################################
+def default_vm_user():
+    return os.environ.get('POKEMON_VM_USER', getpass.getuser())
+
+
+###########################################
 def die(msg):
     print(f"pokemon: {msg}", file=sys.stderr)
     sys.exit(1)
 
 
 ###########################################
-def proxxx(args, *cmd, check=True):
-    """proxxx(args, *cmd, check=True) -> the JSON result of `proxxx <cmd>`
+def proxxx(args, *cmd, check=True, fatal=True):
+    """proxxx(args, *cmd, check=True, fatal=True) -> the JSON result of `proxxx <cmd>`
 
-Unless check is False, a non-zero exit code of proxxx is fatal.
+Unless check is False, a non-zero exit code of proxxx is fatal.  Unless fatal is
+False, an error reported by proxxx is fatal; otherwise, None is returned.
 """
     if shutil.which(PROXXX) is None:
         die(f"'{PROXXX}' not found; install proxxx from "
@@ -65,6 +71,8 @@ Unless check is False, a non-zero exit code of proxxx is fatal.
 
     # in JSON mode, proxxx reports errors as [{"status": "fatal_error", ...}]
     if result and isinstance(result[0], dict) and result[0].get('status') == 'fatal_error':
+        if not fatal:
+            return None
         msg = result[0].get('error', 'unknown error')
         if 'hint' in result[0]:
             msg += f"\n  hint: {result[0]['hint']}"
@@ -194,28 +202,38 @@ If vmname is None, the VM is chosen interactively from VMs with the given status
 
 
 ###########################################
-def get_vm_ip(args, vm):
-    """get_vm_ip(args, vm) -> the VM's address in VM_NETWORK (via the guest agent)"""
+def get_vm_ip(args, vm, fatal=True):
+    """get_vm_ip(args, vm, fatal=True) -> the VM's address in VM_NETWORK (via the guest agent)
+
+If the address cannot be found, it is fatal, or None is returned if fatal is False.
+"""
     if vm['status'] != 'running':
+        if not fatal:
+            return None
         die(f"VM '{vm['name']}' is {vm['status']}, not running")
 
-    (res,) = proxxx(args, 'qga', str(vm['vmid']), 'net')
-    for ifc in res['interfaces']:
+    res = proxxx(args, 'qga', str(vm['vmid']), 'net', fatal=fatal)
+    for ifc in (res[0]['interfaces'] if res else []):
         for ip_addr in ifc.get('ip-addresses', []):
             addr = ipaddress.ip_address(ip_addr['ip-address'])
             if addr in VM_NETWORK:
                 return addr
 
+    if not fatal:
+        return None
     die(f"VM '{vm['name']}' has no address in {VM_NETWORK}")
+
+
+def ssh_port(addr):
+    """ssh_port(addr) -> the port on the VM's node forwarded to port 22 of the VM at addr"""
+    return PORT_BASE + int(addr) - int(VM_NETWORK.network_address)
 
 
 ###########################################
 def get_node_port_for_vm(args, vmname):
     """get_node_port_for_vm(args, vmname) -> (node, port) to ssh to in order to reach the VM"""
     vm = find_vm(args, vmname)
-    addr = get_vm_ip(args, vm)
-    port_offset = int(addr) - int(VM_NETWORK.network_address)
-    return (vm['node'], PORT_BASE + port_offset)
+    return (vm['node'], ssh_port(get_vm_ip(args, vm)))
 
 
 ###########################################
@@ -369,6 +387,25 @@ def usage(used, total):
     return f"{num(scaled_used)}/{num(scaled_total)} {unit} ({100 * used / total:.0f}%)"
 
 
+def size(nbytes):
+    """size(nbytes) -> nbytes in human-readable binary units"""
+    for unit in ('B', 'KiB', 'MiB', 'GiB', 'TiB'):
+        if nbytes < 1024 or unit == 'TiB':
+            break
+        nbytes /= 1024
+    return f"{nbytes:.0f} {unit}" if unit == 'B' or nbytes >= 10 else f"{nbytes:.1f} {unit}"
+
+
+def duration(secs):
+    """duration(secs) -> e.g. '3d 4h', '5h 12m', '7m'"""
+    (days, secs) = divmod(int(secs), 86400)
+    (hours, secs) = divmod(secs, 3600)
+    mins = secs // 60
+    if days:
+        return f"{days}d {hours}h"
+    return f"{hours}h {mins}m" if hours else f"{mins}m"
+
+
 def print_table(header, rows):
     """print_table(header, rows) -> prints rows (lists of strings) with aligned columns"""
     widths = [max(len(row[i]) for row in [header] + rows) for i in range(len(header))]
@@ -406,6 +443,61 @@ def show_cluster(args):
         row.append(f"{node['uptime'] // 86400} days" if node['status'] == 'online' else "-")
         rows.append(row)
     print_table(header, rows)
+
+
+###########################################
+def cores(n):
+    return f"{n} core" + ("" if n == 1 else "s")
+
+
+def vm_cpu(vm, unit=False):
+    pct = 100 * vm['cpu']
+    pct = f"{pct:.1f}%" if pct < 10 else f"{pct:.0f}%"
+    return f"{pct} of " + (cores(vm['cpus']) if unit else str(vm['cpus']))
+
+
+def vm_net(vm):
+    return f"{size(vm['netin'])} / {size(vm['netout'])}"
+
+
+def show_status(args):
+    """show_status(args) -> prints resource usage of the running VMs, or details of one VM"""
+    if args.vm_name is None:
+        vms = sorted((vm for vm in get_vms(args) if vm['status'] == 'running'),
+                     key=lambda vm: vm['name'])
+        rows = [[vm['name'], str(vm['vmid']), vm['node'], vm_cpu(vm),
+                 usage(vm['mem'], vm['maxmem']), size(vm['maxdisk']) if vm['maxdisk'] else "-",
+                 vm_net(vm), duration(vm['uptime'])]
+                for vm in vms]
+        print_table(["NAME", "VMID", "NODE", "CPU", "MEMORY", "DISK", "NET IN / OUT", "UPTIME"], rows)
+        return
+
+    vm = find_vm(args, args.vm_name)
+    info = [("name", vm['name']), ("VM ID", str(vm['vmid'])), ("node", vm['node']),
+            ("status", vm['status'])]
+    if vm.get('tags'):
+        info.append(("tags", vm['tags'].replace(';', ', ')))
+    if vm.get('lock'):
+        info.append(("lock", vm['lock']))
+    if vm['status'] == 'running':
+        info += [("uptime", duration(vm['uptime'])),
+                 ("CPU", vm_cpu(vm, unit=True)),
+                 ("memory", usage(vm['mem'], vm['maxmem']))]
+    else:
+        info += [("CPU", cores(vm['cpus'])),
+                 ("memory", size(vm['maxmem']))]
+    info.append(("disk", size(vm['maxdisk']) if vm['maxdisk'] else "-"))
+    if vm['status'] == 'running':
+        info.append(("net in / out", vm_net(vm) + " (since start)"))
+        addr = get_vm_ip(args, vm, fatal=False)
+        if addr is None:
+            info.append(("address", "unknown (guest agent not running?)"))
+        else:
+            info += [("address", str(addr)),
+                     ("ssh", f"ssh -p {ssh_port(addr)} {default_vm_user()}@{vm['node']}.{DOMAIN}")]
+    width = max(len(key) for (key, _) in info)
+    for (key, value) in info:
+        print(f"{key + ':':<{width + 1}}  {value}")
 
 
 ###########################################
@@ -450,11 +542,14 @@ Used by shell completion; the list of VMs is cached for COMPLETION_CACHE_TTL sec
             print(vm['name'])
 
 
-ZSH_COMPLETION = r'''_pokemon() {
+ZSH_COMPLETION = r'''#compdef pokemon
+# zsh completion for pokemon: save as _pokemon in a directory in $fpath, or eval
+_pokemon() {
   local -a cmds
   cmds=(
     'list:list VMs'
     'cluster:show nodes of the cluster'
+    'status:show resource usage of running VMs (or details of one VM)'
     'connect:connect to a VM'
     'mount:mount a VM filesystem via sshfs'
     'start:start a VM'
@@ -487,6 +582,7 @@ ZSH_COMPLETION = r'''_pokemon() {
   case $cmd in
     connect|mount|stop) vm_status=running ;;
     start|rm) vm_status=stopped ;;
+    status) vm_status=all ;;
     completion) (( nargs == 0 )) && compadd bash zsh; return ;;
     *) return 1 ;;
   esac
@@ -498,7 +594,10 @@ ZSH_COMPLETION = r'''_pokemon() {
     _files -/
   fi
 }
-if (( $+functions[compdef] )); then
+if [[ $funcstack[1] == _pokemon ]]; then
+  # autoloaded from $fpath by compinit
+  _pokemon "$@"
+elif (( $+functions[compdef] )); then
   compdef _pokemon pokemon
 else
   # compinit has not run yet (e.g., this is evaluated before oh-my-zsh is loaded):
@@ -534,12 +633,13 @@ BASH_COMPLETION = r'''_pokemon() {
   [[ -n $skip ]] && return    # completing the value of an option
 
   if [[ -z $cmd ]]; then
-    COMPREPLY=($(compgen -W "list cluster connect mount start stop rm completion" -- "$cur"))
+    COMPREPLY=($(compgen -W "list cluster status connect mount start stop rm completion" -- "$cur"))
     return
   fi
   case $cmd in
     connect|mount|stop) vm_status=running ;;
     start|rm) vm_status=stopped ;;
+    status) vm_status=all ;;
     completion) (( nargs == 0 )) && COMPREPLY=($(compgen -W "bash zsh" -- "$cur")); return ;;
     *) return ;;
   esac
@@ -560,10 +660,10 @@ def print_completion(args):
 
 ###########################################
 if __name__ == '__main__':
-    # hidden command used by the shell completion: pokemon __complete STATUS [PROFILE]
+    # hidden command used by the shell completion: pokemon __complete STATUS|all [PROFILE]
     if len(sys.argv) >= 3 and sys.argv[1] == '__complete':
         profile = sys.argv[3] if len(sys.argv) > 3 else os.environ.get('POKEMON_PROXXX_PROFILE')
-        complete_vms(argparse.Namespace(profile=profile), sys.argv[2])
+        complete_vms(argparse.Namespace(profile=profile), None if sys.argv[2] == 'all' else sys.argv[2])
         sys.exit(0)
 
     parser = argparse.ArgumentParser(
@@ -574,7 +674,7 @@ if __name__ == '__main__':
     subparsers = parser.add_subparsers(help='sub-command help')
 
     parser_connect = subparsers.add_parser('connect', help="connect to a VM")
-    parser_connect.add_argument('-l', '--user', default=os.environ.get('POKEMON_VM_USER', getpass.getuser()),
+    parser_connect.add_argument('-l', '--user', default=default_vm_user(),
                                 help='user name in the VM (default: $POKEMON_VM_USER or local user name)')
     parser_connect.add_argument('-n', '--dry-run', action='store_true',
                                 help='only print the ssh command')
@@ -584,7 +684,7 @@ if __name__ == '__main__':
     parser_connect.set_defaults(func=connect_to_vm)
 
     parser_mount = subparsers.add_parser('mount', help="mount a VM's filesystem via sshfs")
-    parser_mount.add_argument('-l', '--user', default=os.environ.get('POKEMON_VM_USER', getpass.getuser()),
+    parser_mount.add_argument('-l', '--user', default=default_vm_user(),
                               help='user name in the VM (default: $POKEMON_VM_USER or local user name)')
     parser_mount.add_argument('-n', '--dry-run', action='store_true',
                               help='only print the sshfs command')
@@ -620,6 +720,10 @@ if __name__ == '__main__':
     parser_cluster = subparsers.add_parser('cluster', help="show the cluster's nodes and storages")
     parser_cluster.set_defaults(func=show_cluster)
 
+    parser_status = subparsers.add_parser('status', help="show resource usage of running VMs (or details of one VM)")
+    parser_status.add_argument('vm_name', nargs='?', help='VM name (default: all running VMs)')
+    parser_status.set_defaults(func=show_status)
+
     parser_list = subparsers.add_parser('list', help="list VMs")
     parser_list.add_argument('-r', '--running', action='store_true',
                              help='only running VMs')
@@ -629,8 +733,9 @@ if __name__ == '__main__':
 
     parser_completion = subparsers.add_parser(
         'completion', help="print a shell completion script",
-        description='Print a completion script; enable it by adding '
-                    '`eval "$(pokemon completion zsh)"` (or bash) to ~/.zshrc (~/.bashrc).')
+        description='Print a completion script. zsh: save it as _pokemon in a directory in $fpath, e.g., '
+                    '`pokemon completion zsh > ~/.zfunc/_pokemon` with `fpath=(~/.zfunc $fpath)` in ~/.zshenv. '
+                    'bash: add `eval "$(pokemon completion bash)"` to ~/.bashrc.')
     parser_completion.add_argument('shell', choices=['bash', 'zsh'])
     parser_completion.set_defaults(func=print_completion)
 

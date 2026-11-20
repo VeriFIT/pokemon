@@ -25,6 +25,8 @@ Instead of `token_secret_file`, the secret can also be passed in `$PROXXX_TOKEN_
 ## Usage
 
 ```
+pokemon status [VM]                        # resource usage of running VMs, or details of
+                                           # one VM (incl. its address and ssh command)
 pokemon cluster                            # nodes: CPU/memory/disk/local storage usage
 pokemon list [-r] [-L]                     # list VMs (-r: only running ones,
                                            # -L: when each VM was last running)
@@ -49,12 +51,24 @@ Unmount with `fusermount -u MOUNTPOINT`.
 
 ## Shell completion
 
-To complete commands and VM names (e.g., `pokemon connect <Tab>`), add to `~/.zshrc`
-or `~/.bashrc`:
+To complete commands and VM names (e.g., `pokemon connect <Tab>`) in zsh, save the
+completion function into a directory in `$fpath`:
 
 ```
-eval "$(pokemon completion zsh)"     # or: eval "$(pokemon completion bash)"
+mkdir -p ~/.zfunc
+pokemon completion zsh > ~/.zfunc/_pokemon
 ```
+
+and add the directory to `$fpath` in `~/.zshenv` (it has to happen before `compinit`, which
+oh-my-zsh, antigen, etc. run):
+
+```
+fpath=(~/.zfunc $fpath)
+```
+
+Alternatively, `eval "$(pokemon completion zsh)"` in `~/.zshrc` works with a plain
+`compinit` or oh-my-zsh, but not with antigen. For bash, add
+`eval "$(pokemon completion bash)"` to `~/.bashrc`.
 
 The list of VMs is cached for 60 seconds in `~/.cache/pokemon/`.
 
