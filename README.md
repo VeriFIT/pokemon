@@ -8,16 +8,20 @@ Install its binary from the [releases](https://github.com/fabriziosalmi/proxxx/r
 and create `~/.config/proxxx/config.toml`:
 
 ```toml
-url = "https://verifit3.fit.vutbr.cz:8006/"
-user = "<user>@pve"
-auth = "token"
-token_id = "<token name>"
-token_secret_file = "/home/<you>/.config/proxxx/token"   # absolute path, mode 0600
-verify_tls = true
-read_only = false   # true blocks `pokemon start/stop`
+url = "https://verifit3.fit.vutbr.cz:8006"
+user = "pokemon-ip@pve"
+token_id = "shared"
+token_secret = "<TOKEN_SECRET>"
 ```
 
-Instead of `token_secret_file`, the secret can also be passed in `$PROXXX_TOKEN_SECRET`.
+Ask a group member for the secret (it is not in this repository, which is public) and keep
+the file private: `chmod 600 ~/.config/proxxx/config.toml`. Instead of `token_secret`, the
+secret can also be put into a file referenced by `token_secret_file` (absolute path, mode
+0600) or passed in `$PROXXX_TOKEN_SECRET`.
+
+This shared token can only list VMs and find their addresses, which is enough for `list`,
+`status`, `connect` and `mount`. For `start`, `stop`, `rm` and `cluster`, use your own token
+with the privileges below.
 
 ### API token privileges (Proxmox VE 9)
 
