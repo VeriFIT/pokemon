@@ -1,0 +1,10 @@
+# pokemon uses only the Python standard library (Python >= 3.8), so there is
+# nothing to install with pip:
+#
+#     pip install -r requirements.txt
+#
+# It does need these external programs in $PATH:
+#   proxxx  - https://github.com/fabriziosalmi/proxxx (queries the Proxmox API)
+#   ssh     - for `pokemon connect`
+#   sshfs   - for `pokemon mount` (optional)
+#   fzf     - nicer interactive VM selection (optional)

@@ -17,10 +17,39 @@ verify_tls = true
 read_only = false   # true blocks `pokemon start/stop`
 ```
 
-`start` and `stop` need the token to have the `VM.PowerMgmt` privilege, `rm` needs
-`VM.Allocate`.
-
 Instead of `token_secret_file`, the secret can also be passed in `$PROXXX_TOKEN_SECRET`.
+
+### API token privileges (Proxmox VE 9)
+
+Give the token only what `pokemon` needs:
+
+| Privilege             | Needed for                                             |
+|-----------------------|--------------------------------------------------------|
+| `VM.Audit`            | listing VMs and their status                           |
+| `VM.GuestAgent.Audit` | finding a VM's address (`connect`, `mount`, `status`)  |
+| `Sys.Audit`           | node usage in `cluster`                                |
+| `Datastore.Audit`     | storage usage in `cluster`                             |
+| `VM.PowerMgmt`        | `start`, `stop`                                        |
+| `VM.Allocate`         | `rm`                                                   |
+
+Never grant `VM.GuestAgent.Unrestricted` (runs commands in VMs as root) or
+`VM.GuestAgent.FileRead`/`FileWrite`/`FileSystemMgmt`. A token shared by several people
+should get only the first four, read-only privileges; give `VM.PowerMgmt` and `VM.Allocate`
+on per-user tokens, limited to each person's VMs (e.g., a pool, granted on `/pool/<name>`).
+
+On a cluster node (as root), with privilege separation on, so that the token has only what
+is granted to the token itself:
+
+```
+pveum user token add <user>@pve <token> --privsep 1     # or, for an existing token:
+pveum user token modify <user>@pve <token> --privsep 1
+pveum role add Pokemon --privs "VM.Audit,VM.GuestAgent.Audit,Sys.Audit,Datastore.Audit,VM.PowerMgmt,VM.Allocate"
+pveum acl modify / --tokens '<user>@pve!<token>' --roles Pokemon
+pveum user token permissions <user>@pve <token>         # check the result
+```
+
+The user also has to hold these privileges, since a separated token gets the intersection of
+its own and its user's.
 
 ## Usage
 
